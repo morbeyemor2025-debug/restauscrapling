@@ -1,0 +1,90 @@
+"""
+models/prospect.py — Modèle de données d'un prospect avec validation Pydantic.
+"""
+from __future__ import annotations
+import re
+from datetime import datetime
+from typing import Optional
+from pydantic import BaseModel, field_validator, model_validator
+
+
+class Prospect(BaseModel):
+    """Représente un prospect qualifié extrait du web."""
+
+    nom:          Optional[str] = None
+    prenom:       Optional[str] = None
+    email:        Optional[str] = None
+    telephone:    Optional[str] = None
+    entreprise:   Optional[str] = None
+    poste:        Optional[str] = None
+    secteur:      Optional[str] = None
+    site_web:     Optional[str] = None
+    linkedin:     Optional[str] = None
+    localisation: Optional[str] = None
+    source_url:   Optional[str] = None
+    date_scraping: datetime = datetime.now()
+
+    # ── Nettoyage automatique ─────────────────────────────────────────────
+    @field_validator("email", mode="before")
+    @classmethod
+    def normalize_email(cls, v: Optional[str]) -> Optional[str]:
+        if not v:
+            return None
+        v = v.strip().lower()
+        # Validation basique format email
+        if re.match(r"[^@\s]+@[^@\s]+\.[^@\s]+", v):
+            return v
+        return None
+
+    @field_validator("telephone", mode="before")
+    @classmethod
+    def normalize_phone(cls, v: Optional[str]) -> Optional[str]:
+        if not v:
+            return None
+        # Garder uniquement chiffres, +, espaces, tirets, parenthèses
+        cleaned = re.sub(r"[^\d\+\s\-\(\)]", "", v).strip()
+        return cleaned if len(cleaned) >= 8 else None
+
+    @field_validator("site_web", "linkedin", mode="before")
+    @classmethod
+    def normalize_url(cls, v: Optional[str]) -> Optional[str]:
+        if not v:
+            return None
+        v = v.strip()
+        if v and not v.startswith(("http://", "https://")):
+            v = "https://" + v
+        return v
+
+    @field_validator("nom", "prenom", "entreprise", "poste", "secteur", "localisation", mode="before")
+    @classmethod
+    def clean_text(cls, v: Optional[str]) -> Optional[str]:
+        if not v:
+            return None
+        return " ".join(v.split())  # Normalise les espaces
+
+    @model_validator(mode="after")
+    def check_has_identifier(self) -> "Prospect":
+        """Un prospect doit au minimum avoir un email ou un nom d'entreprise."""
+        if not self.email and not self.entreprise and not self.nom:
+            raise ValueError(
+                "Un prospect doit avoir au moins un email, un nom ou une entreprise."
+            )
+        return self
+
+    # ── Sérialisation ─────────────────────────────────────────────────────
+    def to_dict(self) -> dict:
+        return {
+            k: (v.isoformat() if isinstance(v, datetime) else v)
+            for k, v in self.model_dump().items()
+        }
+
+    @property
+    def full_name(self) -> str:
+        parts = filter(None, [self.prenom, self.nom])
+        return " ".join(parts) or "—"
+
+    def __repr__(self) -> str:
+        return (
+            f"<Prospect {self.full_name!r} | "
+            f"{self.entreprise or '?'} | {self.email or '?'}>"
+        )

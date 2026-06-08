@@ -1,0 +1,101 @@
+"""
+scrapers/annuaire.py — Scraper pour sites annuaires d'entreprises (pages statiques).
+
+Exemple illustratif ciblant un annuaire générique.
+Adapte les sélecteurs CSS à ton site cible réel.
+
+Structure HTML supposée :
+  <div class="company-card">
+    <h2 class="company-name">Acme Corp</h2>
+    <span class="contact-name">Jean Dupont</span>
+    <a class="email" href="mailto:...">...</a>
+    <span class="phone">+33 1 23 45 67 89</span>
+    <span class="sector">Tech</span>
+    <span class="location">Paris, France</span>
+    <a class="website" href="...">...</a>
+  </div>
+"""
+from __future__ import annotations
+
+from typing import Generator
+from loguru import logger
+from scrapling.parser import Adaptor
+
+from scrapers.base import BaseScraper
+from models.prospect import Prospect
+
+
+class AnnuaireScraper(BaseScraper):
+    """
+    Scraper générique pour annuaires d'entreprises (HTML statique).
+    ─────────────────────────────────────────────────────────────────
+    Personnalise :
+      1. start_urls   → les pages de l'annuaire à scraper
+      2. Les sélecteurs CSS dans parse() → selon la structure du site
+    """
+
+    name = "annuaire"
+    start_urls = [
+        # Remplace par tes URLs cibles
+        # ex: "https://mon-annuaire.com/entreprises?secteur=tech&page=1",
+        "https://example-directory.com/companies",
+    ]
+
+    # ── Sélecteurs CSS (à adapter) ────────────────────────────────────────
+    SEL_CARD       = "div.company-card, article.listing-item, .result-item"
+    SEL_ENTREPRISE = "h2.company-name, .firm-title, h3.name"
+    SEL_CONTACT    = ".contact-name, .rep-name, .person"
+    SEL_EMAIL      = "a[href^='mailto:']::attr(href), .email"
+    SEL_PHONE      = ".phone, .tel, [itemprop='telephone']"
+    SEL_SECTOR     = ".sector, .industry, .category"
+    SEL_LOCATION   = ".location, .city, [itemprop='addressLocality']"
+    SEL_WEBSITE    = "a.website::attr(href), .site-link::attr(href)"
+    SEL_NEXT_PAGE  = "a.next-page::attr(href), a[rel='next']::attr(href)"
+
+    def parse(self, page: Adaptor) -> Generator[Prospect, None, None]:
+        """Extrait les prospects depuis une page de résultats."""
+        cards = page.css(self.SEL_CARD)
+        logger.debug(f"[{self.name}] {len(cards)} fiches trouvées")
+
+        for card in cards:
+            try:
+                yield self._parse_card(card, page.url)
+            except Exception as exc:
+                logger.warning(f"[{self.name}] Fiche ignorée : {exc}")
+
+        # ── Pagination automatique ────────────────────────────────────────
+        next_href = page.css_first(self.SEL_NEXT_PAGE)
+        if next_href:
+            next_url = next_href.attrib.get("href", "")
+            if next_url and next_url not in self.start_urls:
+                logger.info(f"[{self.name}] Page suivante → {next_url}")
+                self.start_urls.append(next_url)   # Ajout dynamique
+
+    def _parse_card(self, card: Adaptor, source_url: str) -> Prospect:
+        """Extrait les champs d'une fiche entreprise."""
+
+        # Nom/prénom du contact (split sur le premier espace)
+        contact_raw = card.css_first(self.SEL_CONTACT)
+        contact_text = contact_raw.text if contact_raw else ""
+        parts = contact_text.strip().split(" ", 1)
+        prenom = parts[0] if parts else None
+        nom    = parts[1] if len(parts) > 1 else None
+
+        # Email : extraire depuis href="mailto:..."
+        email_el = card.css_first(self.SEL_EMAIL)
+        email = None
+        if email_el:
+            href = email_el.attrib.get("href", "")
+            email = href.replace("mailto:", "").split("?")[0] or email_el.text
+
+        return Prospect(
+            nom          = nom,
+            prenom       = prenom,
+            email        = email,
+            telephone    = card.css_first(self.SEL_PHONE).text if card.css_first(self.SEL_PHONE) else None,
+            entreprise   = card.css_first(self.SEL_ENTREPRISE).text if card.css_first(self.SEL_ENTREPRISE) else None,
+            secteur      = card.css_first(self.SEL_SECTOR).text if card.css_first(self.SEL_SECTOR) else None,
+            localisation = card.css_first(self.SEL_LOCATION).text if card.css_first(self.SEL_LOCATION) else None,
+            site_web     = card.css_first(self.SEL_WEBSITE).attrib.get("href") if card.css_first(self.SEL_WEBSITE) else None,
+            source_url   = source_url,
+        )
